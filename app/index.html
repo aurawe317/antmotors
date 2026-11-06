@@ -816,6 +816,19 @@
     .cust-bar{padding:10px 12px max(10px, env(safe-area-inset-bottom, 0px));}
     .sticky{position:static; margin-top:10px;}
   }
+  /* ── App Review 2.1 hardening (v1.2.133) ──
+     The desktop "Demo Controls" drawer, the "Preview as" role switcher and the
+     "How pricing works / Pricing model" explainer are developer-era scaffolding,
+     not product features. They stayed visible on iPad (viewport wider than the
+     760px mobile breakpoint) and were flagged as placeholder/demo content.
+     Hide them in the shipped app. The native Share button (#shareBtnTop) stays
+     intact for guideline 4.2. Browser/PWA keeps the tooling for local testing. */
+  .demo{display:none !important;}
+  html.nshell #previewBtn,
+  html.nshell #mlPriceBtn,
+  html.nshell #pvTopOnly,
+  html.nshell #pricingSheet,
+  html.nshell #previewSheet{display:none !important;}
 </style>
 </head>
 <body>
@@ -2143,7 +2156,7 @@ const moonSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path
 const sunSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="#E8C268" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="#E8C268" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function renderThemeIcon(){ const ic=curTheme==="dark"?moonSVG:sunSVG; const a=document.getElementById('themeIcon'); if(a) a.innerHTML=ic; const b=document.getElementById('subThemeIcon'); if(b) b.innerHTML=ic; }
 /* ---------- theme: 3-state (light / dark / system) ---------- */
-const APP_VER='1.2.132';
+const APP_VER='1.2.133';
 // v1.2.129: tag the Capacitor shell on <html> as early as possible. env(safe-area-inset-*)
 // reports 0 inside the shell's WKWebView even with viewport-fit=cover, which parked the
 // photo viewer's ✕/⤓ under the status bar; the .nshell rules below force a real inset.
@@ -3040,12 +3053,15 @@ function renderRolePrices(){
       <div class="note">${T('quoteLbl','Quote')} ${fmtMoney(c.price.quote)} · ${T('lblFloorA','Floor A')} ${fmtMoney(c.price.floorA)} · ${T('lblFloorB','Floor B')} ${fmtMoney(c.price.floorB)}</div>
       <div class="compare"><div>${T('grossProfit','Gross profit')}<b>${fmtMoney(c.price.quote-c.price.cost)}</b></div><div>${T('onSale','On sale')}<b>${contactName}</b></div></div>`;
   }
-  const infoBtn=document.createElement('button');
-  infoBtn.textContent=T('infoBtn','ℹ How pricing works (GHS)');
-  infoBtn.className='share-copy';
-  infoBtn.style.cssText='margin-top:10px;width:100%;background:var(--surface-2);color:var(--text);border:1px solid var(--border);';
-  infoBtn.onclick=openPricingInfo;
-  pb.appendChild(infoBtn);
+  // App Review 2.1: no pricing-demo entry inside the native shell.
+  if(!inNativeShell()){
+    const infoBtn=document.createElement('button');
+    infoBtn.textContent=T('infoBtn','ℹ How pricing works (GHS)');
+    infoBtn.className='share-copy';
+    infoBtn.style.cssText='margin-top:10px;width:100%;background:var(--surface-2);color:var(--text);border:1px solid var(--border);';
+    infoBtn.onclick=openPricingInfo;
+    pb.appendChild(infoBtn);
+  }
   renderHome(); renderStock(); updateRoleUI();
 }
 
@@ -4247,7 +4263,7 @@ function updateDemoState(){
 }
 
 /* ---- preview bottom sheet ---- */
-function openPreview(){ document.getElementById('sheetMask').classList.add('show'); document.getElementById('previewSheet').classList.add('show'); syncSheet(); syncPreviewAccess(); }
+function openPreview(){ if(inNativeShell()) return; document.getElementById('sheetMask').classList.add('show'); document.getElementById('previewSheet').classList.add('show'); syncSheet(); syncPreviewAccess(); }
 function closePreview(){ closeSheets(); }
 function closeSettings(){
   document.getElementById('sheetMask').classList.remove('show');
@@ -4463,6 +4479,9 @@ function supportTap(kind){
 function openPricingInfo(){  // This explainer also lives on the Me tab, where no car is open. Fall back to
   // the first available car as the example; with no cars at all, show the tier
   // descriptions without amounts instead of silently doing nothing.
+  // App Review 2.1: the role/price-tier demo is developer scaffolding. Never
+  // render it inside the shipped iOS app, regardless of how it is invoked.
+  if(inNativeShell()) return;
   let c=CARS[curCar];
   if(!c){ const k=Object.keys(CARS).find(k=>!CARS[k].sold)||Object.keys(CARS)[0]; if(k){ c=CARS[k]; curCar=k; } }
   const p=c?c.price:null;
