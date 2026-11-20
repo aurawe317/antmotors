@@ -829,6 +829,19 @@
   html.nshell #pvTopOnly,
   html.nshell #pricingSheet,
   html.nshell #previewSheet{display:none !important;}
+
+  /* ── App Review 3.1.1 hardening (v1.2.134) ──
+     Review flagged the business/organization self-registration ("Create account",
+     "Start a company", "Join a company", invite-code join) as access to an external
+     subscription mechanism. In the native shell this app is a STAFF WORK TOOL:
+     accounts are provisioned by the company on the website, never created in-app.
+     Keep Sign in (reviewers/returning staff log in with their company account) but
+     remove every self-registration surface. Browser/PWA keeps the full flow. */
+  html.nshell #authSegTabs,
+  html.nshell #segTabReg,
+  html.nshell #regHint,
+  html.nshell #regBox,
+  html.nshell #joinGroup{display:none !important;}
 </style>
 </head>
 <body>
@@ -2011,6 +2024,9 @@ I18N.zh.navMe="我的"; I18N.zh.meGuest="访客"; I18N.zh.meGuestSub="登录或�
 I18N.zh.mlFav="我的收藏"; I18N.zh.mlAdd="添加车辆"; I18N.zh.mlWork="工作台"; I18N.zh.mlAdmin="车辆后台"; I18N.zh.mlStaff="员工与角色"; I18N.zh.mlPerm="角色权限"; I18N.zh.mlSupport="联系客服"; I18N.zh.supIntro="发送给 Antoto 团队的消息会显示在这里，账号、套餐、数据问题都可以问。"; I18N.zh.supPlaceholder="输入消息…"; I18N.zh.supSend="发送"; I18N.zh.supAttached="已附上图片"; I18N.zh.supNewReply="客服有新回复"; I18N.zh.supNotReady="客服功能尚未启用。"; I18N.zh.supSendFail="发送失败。"; I18N.zh.checkConn="请检查网络。"; I18N.zh.supNeedSql="客服功能需要先建表：在 Supabase → SQL Editor 执行 supabase-schema-support.sql，然后重新部署一次。"; I18N.zh.supNeedLogin="你当前未登录 —— 请先到「我的」页面登录，再回来发送。"; I18N.zh.supOldBuild="服务器上的客服功能版本过旧，请重新部署后再打开 App。"; I18N.zh.supPhone="电话联系"; I18N.zh.supEmail="邮件联系"; I18N.zh.supHint="选择您方便的方式联系 Antoto 团队。"; I18N.zh.supportSubject="Antoto 客服"; I18N.zh.supportUnset="客服尚未配置。"; I18N.zh.supportMsg="你好 Antoto，我需要账号方面的帮助。"; I18N.zh.mlPrice="定价说明"; I18N.zh.mlSettings="应用设置"; I18N.zh.mlPrem="会员权益"; I18N.zh.mlCo="公司资料"; I18N.zh.soldTitle="已售车辆"; I18N.zh.soldEmpty="暂无已售车辆。在车辆详情页把它标记为已售即可。";
 I18N.zh.tileFav="收藏"; I18N.zh.tileRecent="最近"; I18N.zh.tileCars="车辆"; I18N.zh.tileShops="门店"; I18N.zh.dataHelp="数据与帮助"; I18N.zh.mlSettingsHint="设置已移到「我的」页——偏好、数据与帮助都在那里。";
 I18N.zh.shEdit="编辑"; I18N.zh.shEditTitle="编辑销售点"; I18N.zh.shPin="地图定位"; I18N.zh.shPinHint="纬度, 经度 —— 或粘贴 Google Maps 链接，用于一键导航。"; I18N.zh.shPinBad="无法识别该定位"; I18N.zh.shSaved="销售点已保存"; I18N.zh.shMissing="未找到该销售点"; I18N.zh.pinSet="已设定位"; I18N.zh.pinNone="未设定位";
+/* --- App Review 3.1.1: neutral, sign-in-only copy for the native shell (v1.2.134) --- */
+I18N.en.meGuestSubShell="Sign in with your company account"; I18N.en.welcomeDescShell="Sign in with the account your company gave you to manage vehicles, your team and inventory."; I18N.en.welcomeBtnShell="Sign in";
+I18N.zh.meGuestSubShell="使用公司账号登录"; I18N.zh.welcomeDescShell="使用公司分配给你的账号登录，管理车辆、团队与库存。"; I18N.zh.welcomeBtnShell="登录";
 /* v4.1 section headers + workspace link labels */
 I18N.en.secWork="Workspace"; I18N.en.secAdmin="Manage"; I18N.en.secSettings="Settings"; I18N.en.mlShops2="Sales points / Stores";
 I18N.zh.secWork="工作台"; I18N.zh.secAdmin="管理"; I18N.zh.secSettings="设置"; I18N.zh.mlShops2="销售点 / 门店";
@@ -2056,6 +2072,14 @@ function applyI18n(){
   document.querySelectorAll('.search input').forEach(i=>{ if(!i.value) i.placeholder=phMap[curLang]; });
   const bk=document.getElementById('bkMsg'); if(bk) bk.placeholder=T('msgPlaceholder','I\'d like to see the car and discuss the deal.');
   document.documentElement.lang = curLang==="zh"?"zh":"en";
+  // App Review 3.1.1: the generic [data-i18n] sweep above restores the public
+  // "Create your company account / Login / Register" copy on every language pass.
+  // In the native shell re-apply the sign-in-only copy here so it always wins.
+  if(inNativeShell()){
+    const sd=document.getElementById('welcomeDesc'), sb=document.getElementById('welcomeBtn');
+    if(sd) sd.textContent=T('welcomeDescShell','Sign in with the account your company gave you to manage vehicles, your team and inventory.');
+    if(sb) sb.textContent=T('welcomeBtnShell','Sign in');
+  }
 }
 function T(k, fb){ const v=I18N[curLang] && I18N[curLang][k]; if(v!==undefined) return v; const en=I18N.en && I18N.en[k]; if(en!==undefined) return en; return fb!==undefined?fb:k; }
 function salesRoleLabel(s){ return curLang==="zh" ? s.roleZh : s.role; }
@@ -2156,7 +2180,7 @@ const moonSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path
 const sunSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="#E8C268" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="#E8C268" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function renderThemeIcon(){ const ic=curTheme==="dark"?moonSVG:sunSVG; const a=document.getElementById('themeIcon'); if(a) a.innerHTML=ic; const b=document.getElementById('subThemeIcon'); if(b) b.innerHTML=ic; }
 /* ---------- theme: 3-state (light / dark / system) ---------- */
-const APP_VER='1.2.133';
+const APP_VER='1.2.134';
 // v1.2.129: tag the Capacitor shell on <html> as early as possible. env(safe-area-inset-*)
 // reports 0 inside the shell's WKWebView even with viewport-fit=cover, which parked the
 // photo viewer's ✕/⤓ under the status bar; the .nshell rules below force a real inset.
@@ -4607,7 +4631,7 @@ function renderMe(){
     if(loggedIn){
       const bits=[]; if(co&&co.name) bits.push(co.name);
       sb.textContent = bits.length?bits.join(' \u00B7 '):T('meSignedIn','Signed in');
-    } else sb.textContent = T('meGuestSub','Sign in or create a company account');
+    } else sb.textContent = inNativeShell() ? T('meGuestSubShell','Sign in with your company account') : T('meGuestSub','Sign in or create a company account');
   }
   const av=document.getElementById('meAva');
   if(av){
@@ -6264,8 +6288,9 @@ function updateAuthCTA(){
   const wb=document.getElementById('welcomeBar'); if(wb) wb.style.display=(loggedIn||shared||onTenantDomain()||TENANT_HOST_PENDING)?'none':'block';
   // refresh welcome bar language
   const wt=document.getElementById('welcomeTitle'); if(wt) wt.textContent=T('welcomeTo','Welcome to')+' '+brandName();
-  const wd=document.getElementById('welcomeDesc'); if(wd) wd.textContent=T('welcomeDesc','New here? Create your company account to start adding cars, managing your team and viewing membership info. Tap the settings button above or the button below.');
-  const wbtn=document.getElementById('welcomeBtn'); if(wbtn) wbtn.textContent=T('welcomeBtn','Login / Register');
+  const shell=inNativeShell();
+  const wd=document.getElementById('welcomeDesc'); if(wd) wd.textContent=shell?T('welcomeDescShell','Sign in with the account your company gave you to manage vehicles, your team and inventory.'):T('welcomeDesc','New here? Create your company account to start adding cars, managing your team and viewing membership info. Tap the settings button above or the button below.');
+  const wbtn=document.getElementById('welcomeBtn'); if(wbtn) wbtn.textContent=shell?T('welcomeBtnShell','Sign in'):T('welcomeBtn','Login / Register');
   renderAttrBanner();
 }
 let syncTimer=null;
@@ -6514,6 +6539,8 @@ function syncLogout(){
 /* ---- self-registration ---- */
 let regShowCreate = false;
 function setAuthMode(mode){
+  // App Review 3.1.1: no self-registration inside the native shell — force sign-in.
+  if(inNativeShell() && mode==='register') mode='login';
   const s=document.getElementById('syncLoginBox'), r=document.getElementById('regBox'), h=document.getElementById('regHint'), f=document.getElementById('forgotBox');
   const l=document.getElementById('segTabLogin'), g=document.getElementById('segTabReg');
   if(!s||!r) return;
@@ -6527,6 +6554,8 @@ function setAuthMode(mode){
 }
 function toggleReg(){ setAuthMode(regShowCreate?'login':'register'); }
 async function registerAccount(){
+  // App Review 3.1.1: accounts are provisioned on the website, never created in-app.
+  if(inNativeShell()) return;
   const base=resolveApiBase();
   if(!base){ toast(T('syncNeedServer','Enter the server address first')); return; }
   if(base!==DEFAULT_API){ SYNC.base=base; localStorage.setItem('am_api',base); } else { SYNC.base=''; try{localStorage.removeItem('am_api');}catch(e){} }
