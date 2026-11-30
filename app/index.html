@@ -2180,7 +2180,7 @@ const moonSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path
 const sunSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="#E8C268" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="#E8C268" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function renderThemeIcon(){ const ic=curTheme==="dark"?moonSVG:sunSVG; const a=document.getElementById('themeIcon'); if(a) a.innerHTML=ic; const b=document.getElementById('subThemeIcon'); if(b) b.innerHTML=ic; }
 /* ---------- theme: 3-state (light / dark / system) ---------- */
-const APP_VER='1.2.134';
+const APP_VER='1.2.135';
 // v1.2.129: tag the Capacitor shell on <html> as early as possible. env(safe-area-inset-*)
 // reports 0 inside the shell's WKWebView even with viewport-fit=cover, which parked the
 // photo viewer's ✕/⤓ under the status bar; the .nshell rules below force a real inset.
@@ -7422,16 +7422,20 @@ function handleAdminPhotos(e){
     if(i>=files.length) return;
     const file=files[i++];
     openCropper(file, 4/3, dataUrl=>{   // fixed 4:3, crop one by one for multi-select
-      // Upload to Storage immediately (same as the detail-screen "+"). Keeping raw base64 in
-      // ADMIN_PHOTOS/CAR_PHOTOS bloated localStorage — saveCarPhotos()'s quota-trimmer then
-      // DROPPED the biggest blobs, so the photo vanished on the next refresh — and made the
-      // /api/push payload huge. Replacing the crop with its CDN URL fixes both.
+      // 🔴 App bug fix: when ADDING a new car there is no id yet — `curCar` is still the
+      // default 'lc'. Uploading here would file the photo in Storage under 'lc' (and write a
+      // photos row with car_id='lc'), so the saved car ended up with photos:[] while the
+      // partner saw them in the form. Keep the crop as base64 instead; submitNewCar() uploads
+      // it with the FINAL id. Editing an existing car has a stable id, so keep the old
+      // upload-immediately behaviour there (keeps localStorage small, no quota trimming).
       ADMIN_PHOTOS.push(dataUrl); renderAfThumbs();
-      uploadMedia(dataUrl, editingKey||curCar).then(url=>{
-        if(!url) return;   // upload failed → keep base64; reconcile/push will retry later
-        const k=ADMIN_PHOTOS.indexOf(dataUrl);
-        if(k>=0){ ADMIN_PHOTOS[k]=url; renderAfThumbs(); }
-      }).catch(()=>{});
+      if(editingKey){
+        uploadMedia(dataUrl, editingKey).then(url=>{
+          if(!url) return;   // upload failed → keep base64; reconcile/push will retry later
+          const k=ADMIN_PHOTOS.indexOf(dataUrl);
+          if(k>=0){ ADMIN_PHOTOS[k]=url; renderAfThumbs(); }
+        }).catch(()=>{});
+      }
       next();
     });
   };
@@ -7495,7 +7499,7 @@ function cancelEdit(){
   ADMIN_PHOTOS=[]; renderAfThumbs(); ADMIN_VIDEOS=[]; renderAfVideoThumbs();
   go('scr-workbench');
 }
-function submitNewCar(){
+async function submitNewCar(){
   const brand=document.getElementById('afBrand').value.trim();
   const model=document.getElementById('afModel').value.trim();
   const year=document.getElementById('afYear').value.trim();
@@ -7558,7 +7562,18 @@ function submitNewCar(){
   // the very first edit afterwards merges instead of writing over whatever the server
   // already stored for this id (someone else listing the same variant meanwhile).
   CAR_BASE[targetKey]=cloneObj(CARS[targetKey]); saveCarBases();
-  CAR_PHOTOS[targetKey]=ADMIN_PHOTOS.slice();
+  // 🔴 New-car photos were cropped while `curCar` was still the default 'lc', so they must be
+  // uploaded NOW with the real id — otherwise they land under 'lc' and the saved car shows no
+  // photos. Upload failures stay as base64 locally (reconcileLocalPhotos retries on next boot).
+  const finalPhotos=[];
+  for(const p of ADMIN_PHOTOS){
+    if(typeof p==='string' && p.indexOf('data:')===0){
+      let u=null;
+      try{ u=await uploadMedia(p, targetKey, await makeThumbDataUrl(p)); }catch(e){}
+      finalPhotos.push(u||p);
+    } else finalPhotos.push(p);
+  }
+  CAR_PHOTOS[targetKey]=finalPhotos;
   if(ADMIN_VIDEOS.length>0) CAR_VIDEOS[targetKey]=ADMIN_VIDEOS.slice(); else delete CAR_VIDEOS[targetKey];
   saveCarPhotos();
   if(!editingKey) LISTED_AT[targetKey]=new Date().toISOString().slice(0,10);
