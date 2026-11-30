@@ -2368,129 +2368,118 @@ async function liveAppVersion(origin) {
     }
     // B-plan recovery: re-attach orphaned Storage files (uploaded but never pushed) back to their
     // cars' `photos` rows. Scoped strictly to the caller's company — never touches other tenants.
+    // B-plan recovery (v1.2.137, rewritten for speed): re-attach orphaned photos back to
+    // their car. The OLD version walked the ENTIRE Storage bucket recursively and did a DB
+    // query per file — with a few hundred photos that blew past the Cloudflare function
+    // time limit, so the button just said "Recovery failed". Every upload already writes a
+    // `photos` row immediately (carId='lc' when the new car had no id yet), so the orphan is
+    // in the DB already: read rows once, re-home by timestamp, done. No bucket crawl.
     if (p === '/api/recover-photos' && method === 'POST') {
       try {
         const cid = emp.companyId;
-        await ensureBucket(sb);
-        const files = [];
-        const walk = async (prefix) => {
-          let offset = 0;
-          while (true) {
-            const { data, error } = await sb.storage.from('car-photos').list(prefix, { limit: 1000, offset });
-            if (error) throw error;
-            const items = data || [];
-            for (const it of items) {
-              const path = prefix ? prefix + '/' + it.name : it.name;
-              const segs = path.split('/').length;
-              if (it.metadata || segs >= 3) files.push(path);   // file (folders have no metadata)
-              else await walk(path);                            // recurse into company / car folders
-            }
-            if (items.length < 1000) break;
-            offset += 1000;
-          }
-        };
-        await walk('');
         const { data: cars } = await sb.from('cars').select('id,listed_at,data').eq('company_id', cid).eq('deleted', 0);
-        const validCars = new Set((cars || []).map(c => c.id));
-        if (!files.length) return send(200, { ok: true, attached: 0, scanned: 0, skipped: 0, recovered: 0, total: 0, note: 'empty_bucket' });
-        let scanned = 0, attached = 0, skipped = 0, recovered = 0;
-        const cache = {};   // carId -> Set of existing data URLs (de-dupe within the run)
-        const orphanPaths = [];   // files whose embedded carId is NOT a real car (e.g. uploaded before the car was saved → folder "lc")
-        for (const path of files) {
-          const parts = path.split('/');
-          if (parts.length < 3) { skipped++; continue; }        // not cid/carId/file
-          const carId = parts[1];
-          // Attach ANY orphan whose car belongs to THIS company, even if it landed in
-          // another company's folder (e.g. uploaded while a different account was active).
-          // Car ids are globally unique, so we never cross-attach another company's photos.
-          if (!validCars.has(carId)) { orphanPaths.push(path); skipped++; continue; }
-          scanned++;
-          const url = `${SUPABASE_URL_FIXED}/storage/v1/object/public/car-photos/${path}`;
-          if (!cache[carId]) {
-            const { data: rows } = await sb.from('photos').select('data').eq('company_id', cid).eq('car_id', carId);
-            cache[carId] = new Set((rows || []).map(r => r.data).filter(Boolean));
-          }
-          if (cache[carId].has(url)) continue;                  // already attached
-          const { data: ex } = await sb.from('photos').select('idx').eq('company_id', cid).eq('car_id', carId);
-          const nextIdx = (ex || []).reduce((m, r) => Math.max(m, (r.idx || 0) + 1), 0);
-          const { error } = await sb.from('photos').insert({ company_id: cid, car_id: carId, idx: nextIdx, data: url });
-          if (error) { skipped++; continue; }
-          cache[carId].add(url); attached++;
-        }
-        // Phase 1.5 (auto re-home, v1.2.136): photos uploaded from the "add new car" form land
-        // under the default 'lc' folder because the car had no id yet. Their filename starts
-        // with the upload ms timestamp (<ms>-<rand>.jpeg); a freshly-created car carries a
-        // listed_at on the same day. If EXACTLY ONE still-empty car has a listed_at within ±3
-        // days of a photo's upload time, re-home the photo to it automatically — no manual
-        // "Recovered Photos" shuffle needed. Conservative: zero or ambiguous candidates are
-        // left for the recovered bucket below rather than risk attaching to the wrong car.
-        let autoHomed = 0;
+        const carRows = cars || [];
+        const validCars = new Set(carRows.map(c => c.id));
+        const { data: allPhotos } = await sb.from('photos').select('car_id,idx,data').eq('company_id', cid);
+        const photoRows = allPhotos || [];
+        const urlOf = (r) => r.data;
+        let autoHomed = 0, attached = 0, skipped = 0, recovered = 0;
         const autoHomedIds = [];
-        {
-          const DAY = 86400000;
-          const photoTimeOf = (path) => {
-            const name = String(path).split('/').pop() || '';
-            const m = /^(\d{13})-/.exec(name);
-            return m ? parseInt(m[1], 10) : NaN;
-          };
-          const empties = [];
-          for (const c of (cars || [])) {
-            if (!c.listed_at) continue;
-            const t = Date.parse(String(c.listed_at).slice(0, 10) + 'T00:00:00Z');
-            if (!Number.isFinite(t)) continue;
-            const { data: pc } = await sb.from('photos').select('idx').eq('company_id', cid).eq('car_id', c.id).limit(1);
-            if (pc && pc.length) continue;                 // already has photos → not a blank slate
-            empties.push({ id: c.id, t });
-          }
-          if (empties.length) {
-            const remaining = [];
-            for (const path of orphanPaths) {
-              const pt = photoTimeOf(path);
-              let hit = null;
-              if (Number.isFinite(pt)) {
-                const near = empties.filter(c => Math.abs(c.t - pt) <= 3 * DAY);
-                if (near.length === 1) hit = near[0].id;
-              }
-              if (hit) {
-                const url = `${SUPABASE_URL_FIXED}/storage/v1/object/public/car-photos/${path}`;
-                if (!cache[hit]) cache[hit] = new Set();
-                if (cache[hit].has(url)) { autoHomed++; attached++; continue; }
-                const { data: hx } = await sb.from('photos').select('idx').eq('company_id', cid).eq('car_id', hit);
-                const hIdx = (hx || []).reduce((m, r) => Math.max(m, (r.idx || 0) + 1), 0);
-                const { error: hErr } = await sb.from('photos').insert({ company_id: cid, car_id: hit, idx: hIdx, data: url });
-                if (!hErr) { cache[hit].add(url); autoHomed++; attached++; autoHomedIds.push(hit); continue; }
-              }
-              remaining.push(path);
-            }
-            orphanPaths.length = 0;
-            for (const r of remaining) orphanPaths.push(r);
-          }
+
+        // Rows whose car_id is no longer a real car (default 'lc', 'unknown', a deleted car,
+        // or an id from a partially-failed push). These are the orphans to re-home.
+        const orphanRows = photoRows.filter(r => r.car_id && !validCars.has(r.car_id) && urlOf(r));
+        // car_id -> existing URL set, for de-dupe when re-homing
+        const byCar = {};
+        for (const r of photoRows) {
+          if (!r.car_id) continue;
+          (byCar[r.car_id] || (byCar[r.car_id] = new Set())).add(urlOf(r));
         }
-        // Phase 2: files whose carId never became a real car and could NOT be auto re-homed
-        // above → attach them all to a company-scoped "Recovered Photos" car the user can
-        // open and review / reassign.
-        if (orphanPaths.length) {
+        const photoTimeOf = (url) => {
+          const name = String(url || '').split('/').pop().split('?')[0] || '';
+          const m = /^(\d{13})-/.exec(name);
+          return m ? parseInt(m[1], 10) : NaN;
+        };
+        const DAY = 86400000;
+
+        // Candidate cars: have a listed_at within ±3 days of the photo's upload time AND
+        // currently have ZERO photos. Only re-home when exactly one candidate matches, so
+        // we never attach a photo to the wrong car.
+        const empties = [];
+        for (const c of carRows) {
+          if (!c.listed_at || c.id === 'recovered_' + cid) continue;
+          const t = Date.parse(String(c.listed_at).slice(0, 10) + 'T00:00:00Z');
+          if (!Number.isFinite(t)) continue;
+          const existing = (byCar[c.id] || new Set()).size;
+          if (existing > 0) continue;
+          empties.push({ id: c.id, t });
+        }
+
+        const leftover = [];
+        for (const r of orphanRows) {
+          const url = urlOf(r);
+          const pt = photoTimeOf(url);
+          let hit = null;
+          if (Number.isFinite(pt)) {
+            const near = empties.filter(c => Math.abs(c.t - pt) <= 3 * DAY);
+            if (near.length === 1) hit = near[0].id;
+          }
+          if (hit) {
+            // car_id is part of the PRIMARY KEY (car_id,idx,company_id) — there is no `id`
+            // column. Move the row by DELETE + INSERT with the next free idx on the target,
+            // so we never collide with the target car's existing idx values. De-dupe by URL.
+            const targetSet = byCar[hit] || (byCar[hit] = new Set());
+            if (!targetSet.has(url)) {
+              const nextIdx = targetSet.size;
+              const { error: delErr } = await sb.from('photos').delete()
+                .eq('car_id', r.car_id).eq('idx', r.idx).eq('company_id', cid);
+              if (!delErr) {
+                const { error: insErr } = await sb.from('photos').insert({ car_id: hit, company_id: cid, idx: nextIdx, data: url });
+                if (!insErr) {
+                  targetSet.add(url);
+                  autoHomed++; attached++; autoHomedIds.push(hit);
+                  continue;
+                }
+                // insert failed — put the row back so we don't lose it
+                await sb.from('photos').insert({ car_id: r.car_id, company_id: cid, idx: r.idx, data: url });
+              }
+            } else {
+              // already present on target (e.g. re-run) — just drop the duplicate orphan
+              await sb.from('photos').delete().eq('car_id', r.car_id).eq('idx', r.idx).eq('company_id', cid);
+              autoHomed++; attached++; continue;
+            }
+          }
+          leftover.push(r);
+        }
+
+        // Anything we could not confidently re-home → company-scoped "Recovered Photos" car
+        // for manual review. Re-home by UPDATE (not INSERT) so re-running is idempotent.
+        if (leftover.length) {
           const recId = 'recovered_' + cid;
-          const recName = '找回的照片 / Recovered Photos';
           await sb.from('cars').upsert({
             id: recId, company_id: cid,
-            data: { name: recName, sub: '自动找回的孤儿照片 · 请核对后重新归位', cond: 'USED', body: 'Other', brand: 'Recovered', model: 'Photos', year: '2026',
+            data: { name: '找回的照片 / Recovered Photos', sub: '自动找回的孤儿照片 · 请核对后重新归位', cond: 'USED', body: 'Other', brand: 'Recovered', model: 'Photos', year: '2026',
                     grad: 'g3', loc: { name: 'Main Branch' }, sold: false, featured: false,
                     inStockDays: null, specs: [['Note', 'Storage 中的孤儿照片已找回，请打开此车核对并重新分配到正确车辆']], hl: [],
                     price: { cost: 0, floorA: 0, floorB: 0, quote: 0 } },
             listed_at: new Date().toISOString().slice(0, 10), updated_at: now(), updated_by: emp.id, deleted: 0
           }, { onConflict: 'id,company_id' });
-          const { data: ex } = await sb.from('photos').select('idx').eq('company_id', cid).eq('car_id', recId);
-          let nextIdx = (ex || []).reduce((m, r) => Math.max(m, (r.idx || 0) + 1), 0);
-          for (const path of orphanPaths) {
-            const url = `${SUPABASE_URL_FIXED}/storage/v1/object/public/car-photos/${path}`;
-            const { data: dup } = await sb.from('photos').select('idx').eq('company_id', cid).eq('car_id', recId).eq('data', url);
-            if (dup && dup.length) continue;
-            const { error } = await sb.from('photos').insert({ company_id: cid, car_id: recId, idx: nextIdx, data: url });
-            if (!error) { nextIdx++; recovered++; }
+          const recSet = byCar[recId] || (byCar[recId] = new Set());
+          for (const r of leftover) {
+            const url = urlOf(r);
+            if (recSet.has(url)) { skipped++; continue; }
+            const nextIdx = recSet.size;
+            const { error: delErr } = await sb.from('photos').delete()
+              .eq('car_id', r.car_id).eq('idx', r.idx).eq('company_id', cid);
+            if (!delErr) {
+              const { error: insErr } = await sb.from('photos').insert({ car_id: recId, company_id: cid, idx: nextIdx, data: url });
+              if (!insErr) { recSet.add(url); recovered++; }
+              else { await sb.from('photos').insert({ car_id: r.car_id, company_id: cid, idx: r.idx, data: url }); skipped++; }
+            } else skipped++;
           }
         }
-        return send(200, { ok: true, attached, scanned, skipped, recovered, autoHomed, autoHomedIds, total: files.length, note: orphanPaths.length ? 'recovered_to_recovered_car' : '' });
+        return send(200, { ok: true, attached, scanned: photoRows.length, skipped, recovered, autoHomed, autoHomedIds, total: photoRows.length,
+          note: leftover.length ? 'recovered_to_recovered_car' : (autoHomed ? 'auto_rehomed' : 'nothing_to_recover') });
       } catch (e) { return send(500, { error: 'recover_failed', detail: String((e && e.message) || e) }); }
     }
     // Permanently wipe the company-scoped "Recovered Photos" car: its photos DB rows, its Storage
