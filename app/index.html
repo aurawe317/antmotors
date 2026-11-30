@@ -2180,7 +2180,7 @@ const moonSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path
 const sunSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="#E8C268" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="#E8C268" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function renderThemeIcon(){ const ic=curTheme==="dark"?moonSVG:sunSVG; const a=document.getElementById('themeIcon'); if(a) a.innerHTML=ic; const b=document.getElementById('subThemeIcon'); if(b) b.innerHTML=ic; }
 /* ---------- theme: 3-state (light / dark / system) ---------- */
-const APP_VER='1.2.135';
+const APP_VER='1.2.136';
 // v1.2.129: tag the Capacitor shell on <html> as early as possible. env(safe-area-inset-*)
 // reports 0 inside the shell's WKWebView even with viewport-fit=cover, which parked the
 // photo viewer's ✕/⤓ under the status bar; the .nshell rules below force a real inset.
@@ -2882,9 +2882,10 @@ async function recoverPhotos(){
     toast(T('recovering','Recovering…'));
     const r=await api('/api/recover-photos',{method:'POST'});
     if(r && r.ok){
-      const n=r.attached||0, rec=r.recovered||0;
+      const n=r.attached||0, rec=r.recovered||0, ah=r.autoHomed||0;
       let verdict;
-      if(n>0 && rec>0) verdict='已归位 '+n+' 张，另有 '+rec+' 张孤儿照片已放进「找回的照片」车，请打开核对';
+      if(ah>0) verdict='已自动归位 '+ah+' 张照片到对应的车（照片文件名时间与新车创建时间匹配）'+(rec>0?'，另有 '+rec+' 张无法自动识别，已放进「找回的照片」车请核对':'');
+      else if(n>0 && rec>0) verdict='已归位 '+n+' 张，另有 '+rec+' 张孤儿照片已放进「找回的照片」车，请打开核对';
       else if(n>0) verdict='已恢复 '+n+' 张照片';
       else if(rec>0) verdict='找到 '+rec+' 张孤儿照片（挂错车辆文件夹），已全部放进「找回的照片」车，请打开核对并重新归位';
       else if((r.total||0)===0) verdict='存储桶里没有任何照片文件（说明昨天上传没真正保存到存储）';

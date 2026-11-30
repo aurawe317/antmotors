@@ -2390,7 +2390,7 @@ async function liveAppVersion(origin) {
           }
         };
         await walk('');
-        const { data: cars } = await sb.from('cars').select('id').eq('company_id', cid).eq('deleted', 0);
+        const { data: cars } = await sb.from('cars').select('id,listed_at,data').eq('company_id', cid).eq('deleted', 0);
         const validCars = new Set((cars || []).map(c => c.id));
         if (!files.length) return send(200, { ok: true, attached: 0, scanned: 0, skipped: 0, recovered: 0, total: 0, note: 'empty_bucket' });
         let scanned = 0, attached = 0, skipped = 0, recovered = 0;
@@ -2417,10 +2417,58 @@ async function liveAppVersion(origin) {
           if (error) { skipped++; continue; }
           cache[carId].add(url); attached++;
         }
-        // Phase 2: files whose carId never became a real car (classic "uploaded photos to a NEW
-        // car before saving it" bug — they land under the default 'lc' folder) can't be matched
-        // to any car. To avoid silently losing them, attach them all to a company-scoped
-        // "Recovered Photos" car the user can open and review / reassign.
+        // Phase 1.5 (auto re-home, v1.2.136): photos uploaded from the "add new car" form land
+        // under the default 'lc' folder because the car had no id yet. Their filename starts
+        // with the upload ms timestamp (<ms>-<rand>.jpeg); a freshly-created car carries a
+        // listed_at on the same day. If EXACTLY ONE still-empty car has a listed_at within ±3
+        // days of a photo's upload time, re-home the photo to it automatically — no manual
+        // "Recovered Photos" shuffle needed. Conservative: zero or ambiguous candidates are
+        // left for the recovered bucket below rather than risk attaching to the wrong car.
+        let autoHomed = 0;
+        const autoHomedIds = [];
+        {
+          const DAY = 86400000;
+          const photoTimeOf = (path) => {
+            const name = String(path).split('/').pop() || '';
+            const m = /^(\d{13})-/.exec(name);
+            return m ? parseInt(m[1], 10) : NaN;
+          };
+          const empties = [];
+          for (const c of (cars || [])) {
+            if (!c.listed_at) continue;
+            const t = Date.parse(String(c.listed_at).slice(0, 10) + 'T00:00:00Z');
+            if (!Number.isFinite(t)) continue;
+            const { data: pc } = await sb.from('photos').select('idx').eq('company_id', cid).eq('car_id', c.id).limit(1);
+            if (pc && pc.length) continue;                 // already has photos → not a blank slate
+            empties.push({ id: c.id, t });
+          }
+          if (empties.length) {
+            const remaining = [];
+            for (const path of orphanPaths) {
+              const pt = photoTimeOf(path);
+              let hit = null;
+              if (Number.isFinite(pt)) {
+                const near = empties.filter(c => Math.abs(c.t - pt) <= 3 * DAY);
+                if (near.length === 1) hit = near[0].id;
+              }
+              if (hit) {
+                const url = `${SUPABASE_URL_FIXED}/storage/v1/object/public/car-photos/${path}`;
+                if (!cache[hit]) cache[hit] = new Set();
+                if (cache[hit].has(url)) { autoHomed++; attached++; continue; }
+                const { data: hx } = await sb.from('photos').select('idx').eq('company_id', cid).eq('car_id', hit);
+                const hIdx = (hx || []).reduce((m, r) => Math.max(m, (r.idx || 0) + 1), 0);
+                const { error: hErr } = await sb.from('photos').insert({ company_id: cid, car_id: hit, idx: hIdx, data: url });
+                if (!hErr) { cache[hit].add(url); autoHomed++; attached++; autoHomedIds.push(hit); continue; }
+              }
+              remaining.push(path);
+            }
+            orphanPaths.length = 0;
+            for (const r of remaining) orphanPaths.push(r);
+          }
+        }
+        // Phase 2: files whose carId never became a real car and could NOT be auto re-homed
+        // above → attach them all to a company-scoped "Recovered Photos" car the user can
+        // open and review / reassign.
         if (orphanPaths.length) {
           const recId = 'recovered_' + cid;
           const recName = '找回的照片 / Recovered Photos';
@@ -2442,7 +2490,7 @@ async function liveAppVersion(origin) {
             if (!error) { nextIdx++; recovered++; }
           }
         }
-        return send(200, { ok: true, attached, scanned, skipped, recovered, total: files.length, note: orphanPaths.length ? 'recovered_to_recovered_car' : '' });
+        return send(200, { ok: true, attached, scanned, skipped, recovered, autoHomed, autoHomedIds, total: files.length, note: orphanPaths.length ? 'recovered_to_recovered_car' : '' });
       } catch (e) { return send(500, { error: 'recover_failed', detail: String((e && e.message) || e) }); }
     }
     // Permanently wipe the company-scoped "Recovered Photos" car: its photos DB rows, its Storage
