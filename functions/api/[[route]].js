@@ -2356,16 +2356,13 @@ async function liveAppVersion(origin) {
       // The single most repeated photo bug: the client's global `curCar` defaults to 'lc', so a
       // photo picked before its car is saved was uploaded into the 'lc' folder AND written as a
       // `photos` row with car_id='lc' — invisible to everyone, only fixable by a manual recovery
-      // run. Never trust the client's car id again: reject known placeholders outright, and if
-      // the id isn't a real (non-deleted) car of THIS company, still keep the bytes but DO NOT
-      // create an orphan `photos` row — the next /api/push will writePhotos() it to the real car.
+      // run. Reject the placeholders at the door. A real-looking id is persisted immediately
+      // even if the car row hasn't synced yet (photos has no FK; submitNewCar uploads BEFORE the
+      // car is pushed), so the row simply becomes visible as soon as the car arrives.
       const reqCar = carId ? String(carId) : '';
       if (!reqCar || reqCar === 'lc' || reqCar === 'unknown') {
         return send(400, { error: 'car_not_saved', detail: 'Save the car before adding photos (no real car id was sent).' });
       }
-      const { data: carRow } = await sb.from('cars').select('id').eq('id', reqCar)
-        .eq('company_id', emp.companyId).eq('deleted', 0).maybeSingle();
-      const carKnown = !!carRow;
       try {
         const url = await uploadToStorage(dataUrl, emp.companyId, reqCar, 'photo');
         // Optional 480px thumbnail uploaded alongside, named after the main file. A thumb
@@ -2375,10 +2372,10 @@ async function liveAppVersion(origin) {
           try { thumbUrl = await uploadDataUrlToPath(b.thumbDataUrl, thumbPathOf(storagePathOf(url))); }
           catch (te) { console.error('thumb_upload_failed (non-fatal):', (te && te.message) || te); }
         }
-        // A: persist immediately so a later failed sync can't drop it — but ONLY for a car that
-        // actually exists. Writing a row for an unknown id is exactly how orphans were born.
-        if (carKnown) await persistPhoto(emp.companyId, reqCar, url);
-        return send(200, { ok: true, url, thumbUrl, ...(carKnown ? {} : { warning: 'car_not_found_pending_push' }) });
+        // A: persist immediately so a later failed sync can't drop it. reqCar is guaranteed
+        // not to be a placeholder here, so this can never create the 'lc' orphan again.
+        await persistPhoto(emp.companyId, reqCar, url);
+        return send(200, { ok: true, url, thumbUrl });
       } catch (e) { return send(500, { error: 'upload_failed', detail: String((e && e.message) || e) }); }
     }
     // B-plan recovery: re-attach orphaned Storage files (uploaded but never pushed) back to their
