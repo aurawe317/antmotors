@@ -6860,6 +6860,18 @@ async function syncNow(silent, withPhotos){
   if(SYNC.busy) return;
   SYNC.busy=true; setSyncState('pending',T('syncSyncing','Syncing…')); renderSyncUI();
   try{
+    // 🔴 "Only I can see the photo, syncing never helps": when /api/upload fails, the photo
+    // stays as base64 in CAR_PHOTOS. syncNow used to ship those blobs inside the push payload —
+    // measured 11.6s for just 3 photos (~4s each), so a normal 10-photo upload blows past the
+    // Cloudflare function limit and EVERY sync click fails while the uploader keeps seeing the
+    // local copy. Convert pending blobs to Storage URLs FIRST (per-photo /api/upload with its
+    // own retries), then push only the tiny URL list. reconcileLocalPhotos() marks the car
+    // dirty, so the pushIds / pendingIds snapshots below pick it up automatically.
+    try{ await reconcileLocalPhotos(); }catch(e){}
+    const _pendingBlobs=Object.keys(CAR_PHOTOS).reduce(function(n,k){
+      return n+(CAR_PHOTOS[k]||[]).filter(function(p){ return typeof p==='string' && p.indexOf('data:')===0; }).length;
+    },0);
+    if(_pendingBlobs && !silent) toast('⚠ '+_pendingBlobs+' 张照片还没上传成功，请检查网络后再同步');
     /* 1 — push everything queued locally */
     const payload={cars:[],employees:[]};
     // Snapshot which cars we are about to push: the push clears SYNC.cars below, so the pull
