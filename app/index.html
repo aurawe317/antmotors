@@ -2044,6 +2044,7 @@ I18N.en.syncNeedCreds="Enter your account and password"; I18N.en.syncBadCreds="W
 I18N.en.pwRule="At least 8 characters with upper & lower case, a number and a symbol."; I18N.en.pwStrong="Strong password ✓";
 I18N.en.pwTooShort="At least 8 characters"; I18N.en.pwTooLong="64 characters max"; I18N.en.pwNeedLower="Add a lower-case letter"; I18N.en.pwNeedUpper="Add a CAPITAL letter"; I18N.en.pwNeedDigit="Add a number"; I18N.en.pwNeedSymbol="Add a symbol (!@#$…)"; I18N.en.pwTooSimple="Too simple";
 I18N.en.cancel="Cancel"; I18N.en.cropZoom="Zoom"; I18N.en.cropReset="Reset"; I18N.en.cropHint="Drag to reposition · auto-locked inside the photo, no black bars"; I18N.en.cropApply="Apply crop"; I18N.en.cropTitle="Adjust photo"; I18N.en.uploadMedia="Upload car media"; I18N.en.addPhoto="+ Photo"; I18N.en.addVideo="+ Video"; I18N.en.from="From"; I18N.en.editCar="Edit"; I18N.en.updateCar="Update Car"; I18N.en.clearData="Clear demo data"; I18N.en.clearConfirm="Clear demo sample cars, leads, share links and booking alerts? This cannot be undone."; I18N.en.dataCleared="Demo data cleared";
+I18N.en.savingCar="Saving…"; I18N.zh.savingCar="保存中…";
 I18N.en.pwMismatch="The two passwords do not match"; I18N.en.pwSame="New password must differ from the current one";
 I18N.en.pwLocked="Too many attempts — account locked, try again in"; I18N.en.pwMinutes="min";
 I18N.en.pwUpgradeHint="Your account still uses an old PIN — set a real password via “Forgot password?”";
@@ -2180,7 +2181,7 @@ const moonSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path
 const sunSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="#E8C268" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="#E8C268" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function renderThemeIcon(){ const ic=curTheme==="dark"?moonSVG:sunSVG; const a=document.getElementById('themeIcon'); if(a) a.innerHTML=ic; const b=document.getElementById('subThemeIcon'); if(b) b.innerHTML=ic; }
 /* ---------- theme: 3-state (light / dark / system) ---------- */
-const APP_VER='1.2.138';
+const APP_VER='1.2.139';
 // v1.2.129: tag the Capacitor shell on <html> as early as possible. env(safe-area-inset-*)
 // reports 0 inside the shell's WKWebView even with viewport-fit=cover, which parked the
 // photo viewer's ✕/⤓ under the status bar; the .nshell rules below force a real inset.
@@ -3378,7 +3379,18 @@ async function reconcileLocalPhotos(){
     const out=[];
     for(const p of arr){
       if(typeof p==='string' && p.startsWith('data:')){
-        try{ const url=await uploadMedia(p, id); if(url){ out.push(url); changed=true; continue; } }catch(e){}
+        let url=null;
+        // Generate the 1080px sibling too, otherwise background-recovered photos have no
+        // _t.jpeg and the gallery falls back to the full original (slow) or looks soft.
+        try{ url=await uploadMedia(p, id, await makeThumbDataUrl(p)); }catch(e){}
+        if(url){
+          out.push(url); changed=true;
+          // Persist + repaint after EACH photo: a multi-photo upload takes seconds each,
+          // so the user sees them appear one by one instead of a silent 40s freeze.
+          CAR_PHOTOS[id]=out.slice(); saveCarPhotos();
+          try{ renderHome(); renderStock(); }catch(e2){}
+          continue;
+        }
       }
       out.push(p);
     }
@@ -4351,6 +4363,41 @@ function deleteCar(k){
   scheduleSync();
   toast(T('carDeleted','Car deleted'));
   renderHome(); renderStock(); go('scr-stock');
+}
+
+/* ---- one-shot self-heal for duplicate saves ---------------------------------
+ * Before the re-entrancy guard, repeated taps on Save each created a -2/-3 clone
+ * of the same car with no photos (the stalled save never reached the push). Clean
+ * them up with an ordinary soft delete so it syncs like any other deletion.
+ * Strictly scoped to groups whose car JSON is byte-identical, share the same
+ * listed date, and have NO uploaded photo — real listings are never touched. */
+function cleanupDuplicateCars(){
+  const groups={};
+  for(const id in CARS){
+    const arr=CAR_PHOTOS[id]||[];
+    if(arr.some(function(p){ return typeof p==='string' && p.startsWith('http'); })) continue;
+    const sig=JSON.stringify(CARS[id])+'|'+(LISTED_AT[id]||'');
+    (groups[sig]||(groups[sig]=[])).push(id);
+  }
+  let removed=0;
+  for(const sig in groups){
+    const ids=groups[sig].sort();       // keep the first (usually the id without -N)
+    if(ids.length<2) continue;
+    for(let i=1;i<ids.length;i++){
+      const k=ids[i];
+      CAR_DELETED[k]=Date.now();
+      delete CARS[k]; delete LISTED_AT[k]; delete CAR_PHOTOS[k]; delete CAR_VIDEOS[k]; delete CAR_BASE[k];
+      SYNC.cars[k]=CAR_DELETED[k];
+      removed++;
+    }
+  }
+  if(removed){
+    jsave('am_dirty_cars',SYNC.cars); jsave('am_car_deleted',CAR_DELETED);
+    saveCars(); saveListed(); saveCarPhotos();
+    try{ renderHome(); renderStock(); recomputeFacets(); }catch(e){}
+    toast('已自动清理 '+removed+' 辆重复保存的空照片车辆');
+  }
+  return removed;
 }
 
 /* ---- pricing model sheet ---- */
@@ -5807,6 +5854,7 @@ async function bootstrap(){
   let loaded=false, error=null;
   // 1) local cache first (instant UI)
   loadCars(); loadCarBases(); loadListed(); loadEmps(); restoreSession(); loadShowrooms(); loadCarVideos(); loadCarPhotos(); loadShowroomPhotos(); loadMembership();
+  try{ cleanupDuplicateCars(); }catch(e){ console.error('dedupe failed', e); }
   // NOTE: refreshMembership() used to be awaited right here — BEFORE the early render —
   // which added a full network round-trip (0.5~2.5s on Ghana links) to every first paint.
   // The cached membership UI (loadMembership + renderMembershipUI below) is good enough
@@ -7517,7 +7565,26 @@ function cancelEdit(){
   ADMIN_PHOTOS=[]; renderAfThumbs(); ADMIN_VIDEOS=[]; renderAfVideoThumbs();
   go('scr-workbench');
 }
+let AF_SAVING=false;
+let AF_LAST_SAVE_TS=0;
+// 🔴 Re-entrancy guard: Save used to await ~4s/photo uploads, so the form stayed open with
+// no feedback. Every extra tap re-entered, saw CARS[key] already set from the previous tap
+// and generated a -2/-3 id → a pile of photo-less duplicate cars. Now Save is instant, so
+// AF_SAVING alone releases between two quick taps: the 3s cooldown absorbs the double-tap,
+// and clearing the form (plus go('scr-workbench')) makes any later stray tap fail validation.
 async function submitNewCar(){
+  if(AF_SAVING) return;
+  if(Date.now()-AF_LAST_SAVE_TS<3000) return;
+  AF_SAVING=true;
+  const _sb=document.getElementById('afSaveBtn');
+  if(_sb){ _sb.disabled=true; _sb.textContent=T('savingCar','Saving…'); }
+  try{ await _submitNewCarBody(); }
+  finally{
+    AF_SAVING=false;
+    if(_sb){ _sb.disabled=false; _sb.textContent=T('saveCar','Save Car'); }
+  }
+}
+function _submitNewCarBody(){
   const brand=document.getElementById('afBrand').value.trim();
   const model=document.getElementById('afModel').value.trim();
   const year=document.getElementById('afYear').value.trim();
@@ -7580,25 +7647,23 @@ async function submitNewCar(){
   // the very first edit afterwards merges instead of writing over whatever the server
   // already stored for this id (someone else listing the same variant meanwhile).
   CAR_BASE[targetKey]=cloneObj(CARS[targetKey]); saveCarBases();
-  // 🔴 New-car photos were cropped while `curCar` was still the default 'lc', so they must be
-  // uploaded NOW with the real id — otherwise they land under 'lc' and the saved car shows no
-  // photos. Upload failures stay as base64 locally (reconcileLocalPhotos retries on next boot).
-  const finalPhotos=[];
-  for(const p of ADMIN_PHOTOS){
-    if(typeof p==='string' && p.indexOf('data:')===0){
-      let u=null;
-      try{ u=await uploadMedia(p, targetKey, await makeThumbDataUrl(p)); }catch(e){}
-      finalPhotos.push(u||p);
-    } else finalPhotos.push(p);
-  }
-  CAR_PHOTOS[targetKey]=finalPhotos;
+  // 🔴 NEVER await photo uploads inside Save. /api/upload costs ~4s per photo; with 10
+  // photos this function used to hang ~40s with ZERO feedback, the form never cleared and
+  // every extra tap created another photo-less car. New-car crops were taken while `curCar`
+  // was still the default 'lc', so they must be filed under the REAL id — we do that by
+  // handing them to reconcileLocalPhotos()/syncNow(), which upload one-by-one in the
+  // background using the car's own key. saveCarPhotos() puts the base64 in a quota-safe
+  // raw key, so closing the app mid-upload loses nothing.
+  CAR_PHOTOS[targetKey]=ADMIN_PHOTOS.slice();
+  const _pending=ADMIN_PHOTOS.filter(function(p){ return typeof p==='string' && p.indexOf('data:')===0; }).length;
   if(ADMIN_VIDEOS.length>0) CAR_VIDEOS[targetKey]=ADMIN_VIDEOS.slice(); else delete CAR_VIDEOS[targetKey];
   saveCarPhotos();
   if(!editingKey) LISTED_AT[targetKey]=new Date().toISOString().slice(0,10);
   else if(!LISTED_AT[targetKey] && inStockDays!=null) LISTED_AT[targetKey]=new Date(Date.now()-inStockDays*86400000).toISOString().slice(0,10);
   saveListed();
   saveCars(); recomputeFacets(); markCarDirty(targetKey);
-  toast('Car saved: <b>'+nameEn.trim()+'</b> · 中文: <b>'+nameZh.trim()+'</b>');
+  toast('Car saved: <b>'+nameEn.trim()+'</b> · 中文: <b>'+nameZh.trim()+'</b>'
+    +(_pending?'<br>📤 '+_pending+' 张照片正在后台上传，约需 '+(_pending*4)+' 秒，期间请勿关闭 App':''));
   // Learn any novel Chinese→English pairs from manually-edited previews
   if(pv('pvNameZh')&&pv('pvNameZh').dataset.touched){ const auto=zBrand(brand)+' '+zModel(model)+' '+(year||''); if(auto.trim()!==nameZh.trim()) learn(auto.trim(),nameEn.trim()); }
   if(pv('pvSpecZh')&&pv('pvSpecZh').dataset.touched){ specs.split(/[,，]/).forEach((s,i)=>{ const zh=specsArr[i]?revT(specsArr[i][0]):''; if(zh&&s.trim()!==specsArr[i][0]) learn(zh,s.trim()); }); }
@@ -7615,6 +7680,7 @@ async function submitNewCar(){
   }
   renderHome(); renderStock();
   go('scr-workbench');
+  AF_LAST_SAVE_TS=Date.now();   // cooldown starts only after a genuinely successful save
 }
 function liveZh(){
   // Auto-convert Chinese typed directly in the source fields into English in place,
