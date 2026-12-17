@@ -1248,8 +1248,37 @@ async function applyPush(emp, payload) {
 async function pull(since, withPhotos, companyId) {
   const s = +since || 0;
   const { data: cars } = await sb.from('cars').select('*').eq('company_id', companyId).gt('updated_at', s).order('updated_at', { ascending: true });
-  const carList = await Promise.all((cars || []).map(async (r) => {
-    const pw = withPhotos ? await photosWithIds(r.id, companyId) : null;
+  const rows = cars || [];
+  // 🔴 Batch the media lookups. The old version ran photosWithIds() + videosOf() PER CAR
+  // (2×N concurrent Supabase queries). A full login pull (since=0) on a ~28-car company
+  // fired 56 queries at once; on the free-tier connection pool they queued behind each
+  // other and the function blew past Cloudflare's 100s limit → HTTP 524, leaving the
+  // homepage blank for minutes after sign-in. One query per table, grouped in memory;
+  // idx-ascending order (and therefore photo order / stable ids) is preserved.
+  const photoBy = {}, videoBy = {};
+  if (withPhotos && rows.length) {
+    const wanted = new Set(rows.map(r => r.id));
+    const [ph, vd] = await Promise.all([
+      sb.from('photos').select('*').eq('company_id', companyId).order('idx', { ascending: true }),
+      sb.from('videos').select('*').eq('company_id', companyId).order('idx', { ascending: true })
+    ]);
+    for (const r of (ph.data || [])) {
+      const v = r.url || r.data;
+      if (!wanted.has(r.car_id) || !v) continue;
+      const g = photoBy[r.car_id] || (photoBy[r.car_id] = { urls: [], ids: [] });
+      g.urls.push(v); g.ids.push(r.idx);
+    }
+    for (const r of (vd.data || [])) {
+      const v = r.url || r.data;
+      if (!wanted.has(r.car_id) || !v) continue;
+      (videoBy[r.car_id] || (videoBy[r.car_id] = [])).push(v);
+    }
+  }
+  const carList = rows.map(r => {
+    // A car with no photos must still report `photos: []` / `photoIds: []` (not undefined):
+    // field presence IS the merge signal — undefined would make a client keep its stale local
+    // photos. `withPhotos=false` keeps them undefined exactly as before.
+    const pw = withPhotos ? (photoBy[r.id] || { urls: [], ids: [] }) : null;
     return {
       id: r.id, companyId: r.company_id, data: r.data, listedAt: r.listed_at,
       updatedAt: r.updated_at, updatedBy: r.updated_by, deleted: !!r.deleted,
@@ -1260,9 +1289,9 @@ async function pull(since, withPhotos, companyId) {
       // of resurrecting it on its next push. The column may not exist yet on a fresh
       // database → [] (nothing to self-clean).
       photosDeleted: Array.isArray(r.photos_deleted) ? r.photos_deleted : [],
-      videos: withPhotos ? await videosOf(r.id, companyId) : undefined
+      videos: withPhotos ? (videoBy[r.id] || []) : undefined
     };
-  }));
+  });
   const { data: emps } = await sb.from('employees').select('*').eq('company_id', companyId).gt('updated_at', s).order('updated_at', { ascending: true });
   const empList = (emps || []).map(r => ({ id: r.id, companyId: r.company_id, data: stripPw(r.data), updatedAt: r.updated_at, deleted: !!r.deleted }));
   // Showrooms are always returned in FULL (a dealership has a handful) rather than by
