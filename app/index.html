@@ -2181,7 +2181,7 @@ const moonSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path
 const sunSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="#E8C268" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="#E8C268" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function renderThemeIcon(){ const ic=curTheme==="dark"?moonSVG:sunSVG; const a=document.getElementById('themeIcon'); if(a) a.innerHTML=ic; const b=document.getElementById('subThemeIcon'); if(b) b.innerHTML=ic; }
 /* ---------- theme: 3-state (light / dark / system) ---------- */
-const APP_VER='1.2.141';
+const APP_VER='1.2.142';
 // v1.2.129: tag the Capacitor shell on <html> as early as possible. env(safe-area-inset-*)
 // reports 0 inside the shell's WKWebView even with viewport-fit=cover, which parked the
 // photo viewer's ✕/⤓ under the status bar; the .nshell rules below force a real inset.
@@ -3070,7 +3070,7 @@ function renderRolePrices(){
   if(curRole==="customer"){
     pb.innerHTML=`<div class="lab">${T('priceSelling','Selling Price')}</div><div class="big">${fmtMoney(c.price.quote)}</div>
       <div class="note">${T('noteExport','Export-ready · duties cleared at Tema port')}</div>
-      <div class="compare"><div>${T('soldBy','Sold by')}<b>${contactName}</b></div><div>WhatsApp<b>${sale.wa}</b></div></div>`;
+      <div class="compare"><div>${T('soldBy','Sold by')}<b>${contactName}</b></div><div>WhatsApp<b>${waNumber(sale.wa)||sale.wa||''}</b></div></div>`;
   } else if(curRole==="manager"){
     pb.innerHTML=`<div class="lab">${T('mgrView','Manager View · All Floors')}</div><div class="big">${fmtMoney(c.price.floorA)} <span style="font-size:13px;color:var(--text-dim);">${T('floorA_lbl','floor A')}</span></div>
       <div class="note">${T('floorB_lbl','Floor B')} ${fmtMoney(c.price.floorB)} · ${T('quoteLbl','Quote')} ${fmtMoney(c.price.quote)} · ${T('hiddenCost','Cost hidden')}</div>
@@ -4552,10 +4552,10 @@ async function sendSupportMsg(){
 function supportTap(kind){
   const msg=T('supportMsg','Hi Antoto, I need help with my account.');
   if(kind==='wa'){
-    const wa=String(PLATFORM_SUPPORT.wa||'').replace(/[^0-9]/g,'');
-    if(!wa){ toast(T('supportUnset','Support is not set up yet.')); return; }
+    const wa=waNumber(PLATFORM_SUPPORT.wa);
+    if(wa.length<8){ toast(T('supportUnset','Support is not set up yet.')); return; }
     const url='https://wa.me/'+wa+'?text='+encodeURIComponent(msg);
-    const w=window.open(url,'_blank'); if(!w) location.href=url;
+    openWA(url);
   } else if(kind==='phone'){
     const tel=String(PLATFORM_SUPPORT.phone||'').replace(/[^0-9+]/g,'');
     if(!tel){ toast(T('supportUnset','Support is not set up yet.')); return; }
@@ -5011,7 +5011,7 @@ function showShareSheet(url, title){
   }
   sheet.querySelector('.url').textContent=url;
   sheet.querySelector('.copy').onclick=()=>{ copyText(url); toast((T('linkCopied','Link copied')||'Link copied')+': '+url); sheet.remove(); };
-  sheet.querySelector('.wa').onclick=()=>{ const t=encodeURIComponent(title+'\n'+url); const w=window.open('https://wa.me/?text='+t,'_blank'); if(!w) location.href='https://wa.me/?text='+t; sheet.remove(); };
+  sheet.querySelector('.wa').onclick=()=>{ const t=encodeURIComponent(title+'\n'+url); sheet.remove(); openWA('https://wa.me/?text='+t); };
   renderQr(sheet.querySelector('.qr'), url);
   document.body.appendChild(sheet);
 }
@@ -7456,7 +7456,7 @@ function renderWorkbench(){
     else myNotifs.forEach(n=>{
       const car=CARS[n.car]; if(!car) return;
       const d=document.createElement('div'); d.className='wb-lead';
-      const phoneClean=n.phone.replace(/[^0-9]/g,'');
+      const phoneClean=waNumber(n.phone);
       const _co=(typeof loadCompany==='function')?loadCompany():null;
       const _coName=(_co&&_co.name)||'Antoto';
       const waUrl = phoneClean ? ("https://wa.me/"+phoneClean+"?text="+encodeURIComponent("Hi "+n.name+", this is "+empOf(curEmployee).name+" from "+_coName+" about your viewing of the "+carName(car)+".")) : "";
@@ -7848,15 +7848,43 @@ function initAdminBranch(){
 }
 
 /* ---- whatsapp & booking ---- */
-function openWA(url){ const w=window.open(url,'_blank'); if(!w) window.location.href=url; }
+/* WhatsApp Click-to-Chat needs a FULL international number (E.164 without '+').
+ * Staff in Ghana type local numbers like 0548488888; wa.me/0548488888 is an
+ * invalid number and lands on a "phone number shared via url is invalid" page
+ * instead of the chat — the tap looked like it did nothing. Normalise:
+ *   0XXXXXXXXX   -> 233XXXXXXXXX   (Ghana local, drop trunk 0)
+ *   2330XXXXXXXXX -> 233XXXXXXXXX  (country code + trunk 0 typo)
+ *   233XXXXXXXXX / other intl     -> unchanged
+ */
+function waNumber(raw){
+  let n=String(raw||'').replace(/[^0-9]/g,'');
+  if(/^2330\d{9,}$/.test(n)) n='233'+n.slice(4);
+  else if(/^0\d{9}$/.test(n)) n='233'+n.slice(1);
+  return n;
+}
+/* Same-tab navigation is what lets iOS/Android universal links hand off to the
+ * WhatsApp app. window.open('_blank') opened a NEW webview inside the Capacitor
+ * shell and returned a non-null Window — so the old `if(!w) location.href` fallback
+ * never ran and the tap appeared dead (or landed on a wa.me web page). */
+function openWA(url){
+  try{
+    const P=window.Capacitor && window.Capacitor.Plugins;
+    if(inNativeShell() && P && P.App && typeof P.App.openUrl==='function'){
+      P.App.openUrl({url:url}).catch(()=>{ window.location.href=url; });
+      return;
+    }
+  }catch(e){}
+  window.location.href=url;
+}
 function waTap(kind){
   const c=customerContact();
-  if(!c.wa){ toast(T('noContact','No contact yet')); return; }
+  const num=waNumber(c.wa);
+  if(num.length<8){ toast(T('noContact','No contact yet')); return; }
   let msg="Hi "+c.name+", I saw a car on Antoto and want to ask about it.";
   if(kind==='car'){ msg="Hi "+c.name+", I'm interested in the "+carName(CARS[curCar])+". Is it available?"; }
   if(kind==='consult'){ msg="Hi "+c.name+", I'd like your help choosing a car."; }
   if(kind==='booking'){ const b=lastBooking; msg="Hi "+c.name+", thanks for confirming my viewing "+(b?("of "+carName(CARS[b.car])):"request")+". See you then!"; }
-  const url="https://wa.me/"+String(c.wa).replace(/[^0-9]/g,'')+"?text="+encodeURIComponent(msg);
+  const url="https://wa.me/"+num+"?text="+encodeURIComponent(msg);
   openWA(url);
   toast(T('waOpening','Opening WhatsApp → ')+"<b>"+c.name+"</b>");
 }
@@ -7876,7 +7904,7 @@ let lastBooking=null;
 function renderBookingConfirm(b){
   const c=CARS[b.car]; const s=empOf(b.sales);
   document.getElementById('bcDetail').innerHTML=`<b>${b.name}</b> · ${carName(c)}<br>${b.date} ${T('atLbl','at')} ${b.time} · ${bName(b.branch)}`;
-  document.getElementById('bcSalesCard').innerHTML=`<div class="av">${s.av}</div><div class="info"><b>${s.name}</b><span>${salesRoleLabel(s)} · wa.me/${s.wa}</span></div><button class="wa-btn" onclick="waTap('booking')">WhatsApp</button>`;
+  document.getElementById('bcSalesCard').innerHTML=`<div class="av">${s.av}</div><div class="info"><b>${s.name}</b><span>${salesRoleLabel(s)} · wa.me/${waNumber(s.wa)||s.wa||''}</span></div><button class="wa-btn" onclick="waTap('booking')">WhatsApp</button>`;
 }
 function submitBooking(){
   const name=document.getElementById('bkName').value||"Customer";
