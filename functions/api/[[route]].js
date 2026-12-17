@@ -283,6 +283,24 @@ function companyInfoOf(co) {
   const contact = co.contact || contactOf(co) || null;
   return { id: co.id, name: co.name, logo: co.logo || null, contact: contact };
 }
+// Public contact of the salesperson a share link points at (?ref=).
+// WHOEVER SHARES THE LINK MUST BE THE PERSON THE CUSTOMER REACHES.
+// The single-car route always returned this `agent`, but the showroom (homepage)
+// route did not: a customer opening /share?ref=<sales> had no employee record on
+// their device, so the client fell back to the COMPANY contact — the owner's name
+// and number — and every salesperson's homepage share looked like the boss's.
+// Same sanitising as the original inline helper: stripPw removes the password hash
+// and push-device state, then every private/auth field is removed before publishing.
+async function publicAgent(cid, eid) {
+  if (!cid || !eid) return null;
+  const { data } = await sb.from('employees').select('data')
+    .eq('id', eid).eq('company_id', cid).eq('deleted', 0).maybeSingle();
+  if (!data || !data.data) return null;
+  const pub = stripPw(data.data);
+  delete pub.token; delete pub.tokenMode; delete pub._id; delete pub.session; delete pub.authProvider;
+  pub.id = eid;   // the employee data blob has no id column — client keys its roster by it
+  return pub;
+}
 // The tenant's own (custom) domain, if they bound one. Decides whether a share
 // link goes out on the dealer's own domain (premium) or on the platform domain.
 // Missing table / no binding => null (never throws).
@@ -1809,13 +1827,25 @@ async function liveAppVersion(origin) {
       // Expose the dealer's own identity so a customer-facing page can show the
       // TENANT name instead of falling back to the platform name (Antoto).
       const co = await companyById(cid);
-      return send(200, { company: cid, companyInfo: companyInfoOf(co), cars });
+      // `agent` = the salesperson named by ?ref=. Homepage shares (/share?ref=…)
+      // have no car id, so this is the ONLY route that can tell the customer who
+      // shared the showroom. Without it the client shows the company contact instead.
+      return send(200, { company: cid, companyInfo: companyInfoOf(co), cars, agent: await publicAgent(cid, u.searchParams.get('ref')) });
     }
     if (p === '/api/showrooms') {
       const cid = await resolveCompanyId(u, null);
       if (!cid) return send(200, { company: null, showrooms: [] });
       const { data } = await sb.from('showrooms').select('data').eq('company_id', cid);
-      return send(200, { company: cid, showrooms: (data || []).map(r => r.data) });
+      // Tiny second carrier for the same agent: the client always fires this request
+      // alongside the list, so the attribution survives even if the list call fails.
+      return send(200, { company: cid, showrooms: (data || []).map(r => r.data), agent: await publicAgent(cid, u.searchParams.get('ref')) });
+    }
+    // Lightweight agent lookup — used as a self-healing fallback when a share link
+    // is opened on a device that skipped the public load (e.g. a signed-in staff
+    // member opening a colleague's link). Never returns private fields.
+    if (p === '/api/public/agent') {
+      const cid = await resolveCompanyId(u, null);
+      return send(200, { agent: await publicAgent(cid, u.searchParams.get('ref')) });
     }
     if (p.startsWith('/api/public/car/') && !p.endsWith('/photos')) {
       const id = decodeURIComponent(p.slice('/api/public/car/'.length));
@@ -1830,19 +1860,11 @@ async function liveAppVersion(origin) {
       if (gone) return send(200, { gone: true, reason: row.deleted ? 'deleted' : 'sold', company: companyInfo, carName: cd.name || '' });
       const ref = u.searchParams.get('ref');
       // The agent object is published to UNAUTHENTICATED visitors (anyone with a share
-      // link). stripPw only removes the password record — the employee record also carries
-      // the signed-in session token, which used to ride along and hand a customer a valid
-      // session for the salesperson's account. Strip every private field before publishing.
-      const empData = async (eid) => {
-        const { data } = await sb.from('employees').select('data').eq('id', eid).eq('company_id', cid).eq('deleted', 0).maybeSingle();
-        if (!data || !data.data) return null;
-        const pub = stripPw(data.data);
-        delete pub.token; delete pub.tokenMode; delete pub._id; delete pub.session; delete pub.authProvider;
-        return pub;
-      };
-      let agent = null;
-      if (ref) agent = await empData(ref);
-      if (!agent && cd.sales) agent = await empData(cd.sales);
+      // link). publicAgent() stripPws the employee blob and removes every private/auth
+      // field — the record also carries the signed-in session token, which used to ride
+      // along and hand a customer a valid session for the salesperson's account.
+      let agent = await publicAgent(cid, ref);
+      if (!agent && cd.sales) agent = await publicAgent(cid, cd.sales);
       const phw = await photosWithIds(id, cid);
       return send(200, { car: publicCar(row), photos: phw.urls, photoIds: phw.ids, videos: await videosOf(id, cid), agent, company: companyInfo });
     }

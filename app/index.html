@@ -2181,7 +2181,7 @@ const moonSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path
 const sunSVG='<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="#E8C268" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8" stroke="#E8C268" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function renderThemeIcon(){ const ic=curTheme==="dark"?moonSVG:sunSVG; const a=document.getElementById('themeIcon'); if(a) a.innerHTML=ic; const b=document.getElementById('subThemeIcon'); if(b) b.innerHTML=ic; }
 /* ---------- theme: 3-state (light / dark / system) ---------- */
-const APP_VER='1.2.140';
+const APP_VER='1.2.141';
 // v1.2.129: tag the Capacitor shell on <html> as early as possible. env(safe-area-inset-*)
 // reports 0 inside the shell's WKWebView even with viewport-fit=cover, which parked the
 // photo viewer's ✕/⤓ under the status bar; the .nshell rules below force a real inset.
@@ -3004,7 +3004,7 @@ function renderDetail(){
   const ds=document.getElementById('dStock'); if(ds) ds.innerHTML=stockBadge(curCar);
   const hp=document.getElementById('heroShopPill');
   if(hp){
-    if(curRole==='customer' && curSales && empOf(curSales)){
+    if(curRole==='customer' && curSales && empKnown(curSales)){
       const s=empOf(curSales);
       hp.innerHTML=T('shoppingWith',"You're shopping with")+' <b>'+(s.name||curSales)+'</b>';
       hp.style.display='flex';
@@ -3061,7 +3061,12 @@ function renderRolePrices(){
   const hp=(curRole==='customer' || typeof hero.price.cost!=='number') ? hero.price.quote : hero.price.cost;
   const hpEl=document.getElementById('heroPrice'); if(hpEl) hpEl.textContent = "From "+fmtMoney(hp);
   const c=CARS[curCar]; if(!c) return;
-  const pb=document.getElementById('priceBlock'); const sale=empOf(curSales); const contactName=sale.name;
+  // Customer view: the "Sold by / WhatsApp" row must use the SAME source of truth
+  // as the bottom contact bar, otherwise a share link can name one person in the
+  // price block and another (the company/owner contact) in the bar.
+  const pb=document.getElementById('priceBlock');
+  const sale=(curRole==='customer')?customerContact():empOf(curSales);
+  const contactName=sale.name;
   if(curRole==="customer"){
     pb.innerHTML=`<div class="lab">${T('priceSelling','Selling Price')}</div><div class="big">${fmtMoney(c.price.quote)}</div>
       <div class="note">${T('noteExport','Export-ready · duties cleared at Tema port')}</div>
@@ -3170,7 +3175,7 @@ function updateAttrBanner(){
     // A customer browsing the company's own domain directly (no ?ref=) has no
     // attributed rep; the bottom contact bar shows the company contact instead,
     // so we keep this banner hidden (avoids the legacy "kwame" placeholder).
-    if(attributedSalesRef && curRole==='customer' && curSales && empOf(curSales)){
+    if(attributedSalesRef && curRole==='customer' && curSales && empKnown(curSales)){
       const s=empOf(curSales);
       b.style.display='';
       t.innerHTML=T('shoppingWith',"You're shopping with")+' <b>'+(s.name||curSales)+'</b>';
@@ -4231,7 +4236,11 @@ function customerContact(){
   const ccHas = !!(cc && (String(cc.wa||'').trim() || String(cc.phone||'').trim()));
 
   if(attributedSalesRef && curSales){
-    const s=empOf(curSales);
+    // Only a REAL roster record counts as the sharer. empOf() returns a stub for
+    // unknown ids, which used to be treated as a person and then silently fell
+    // through to the company contact below — the owner's name and number showed up
+    // on every salesperson's link.
+    const s=empKnown(curSales)?empOf(curSales):null;
     if(s){
       const wa=String(s.wa||'').trim(), ph=String(s.phone||'').trim();
       // 1) salesperson left their own number  -> their name + their number
@@ -4241,6 +4250,10 @@ function customerContact(){
       // 3) nobody reachable at all -> still credit the salesperson, just no number
       return { name:s.name||'', av:s.av||'', role:roleOf(s), wa:'', phone:'' };
     }
+    // Sharer's record still in flight (ensureSharedAgent is fetching it). Show a
+    // neutral placeholder, NEVER the company contact: showing the owner here is
+    // precisely "别人分享出去，打开还是显示我的联系方式".
+    return { name:T('consultRole','Sales Consultant'), av:'S', role:'', wa:'', phone:'', pending:true };
   }
   // No salesperson attribution (opened the domain directly) -> company contact
   if(ccHas) return { name:cc.name||T('contactUs','Contact us'), av:(cc.name||'C').charAt(0).toUpperCase(), role:'', wa:cc.wa||'', phone:cc.phone||'' };
@@ -5848,6 +5861,24 @@ async function apiPublic(p,o){
   if(!r.ok) throw new Error('HTTP '+r.status);
   return r.json();
 }
+/* A share link must resolve to ITS OWN salesperson on every device.
+ * The guest load path seeds the roster from list/showrooms.agent, but a signed-in
+ * staff member (or a device with a cached session) skips that path entirely and
+ * would still show the company contact. One tiny lookup self-heals that case. */
+function ensureSharedAgent(ref){
+  if(!ref) return;
+  const e=empOf(ref);
+  if(empKnown(ref) && (String(e.wa||'').trim() || String(e.phone||'').trim())) return;
+  apiPublic('/api/public/agent?ref='+encodeURIComponent(ref)).then(d=>{
+    if(!d || !d.agent) return;
+    const id=d.agent.id||ref;
+    upsertEmp(id,d.agent);
+    if(id!==ref) upsertEmp(ref,d.agent);   // roster key must match ?ref= exactly
+    saveEmps();
+    try{ renderAttrBanner(); }catch(err){}
+    try{ const act=document.querySelector('.screen.active'); if(act&&act.id==='scr-detail'&&curCar&&CARS[curCar]) renderDetail(); }catch(err){}
+  }).catch(()=>{});   // best-effort: never let a lookup block or break the page
+}
 
 /* load inventory from server first, fall back to localStorage cache; keeps the app usable offline */
 async function bootstrap(){
@@ -6061,7 +6092,7 @@ async function bootstrap(){
             const id=detail.car.id; delete detail.car.id; CARS[id]=detail.car; if(detail.car.listedAt) LISTED_AT[id]=detail.car.listedAt;
             if(detail.photos) CAR_PHOTOS[carId]=detail.photos.filter(isPhotoOK);        // strip broken "?" photos
             if(detail.videos) CAR_VIDEOS[carId]=detail.videos;
-            if(detail.agent){ curSales=detail.agent.id; upsertEmp(detail.agent.id||ref, detail.agent); }
+            if(detail.agent){ curSales=detail.agent.id||ref; upsertEmp(detail.agent.id||ref, detail.agent); }
             if(detail.company && detail.company.id) cid=detail.company.id;
           }
           saveCars(); saveCarPhotos(); saveCarVideos(); saveEmps();
@@ -6070,6 +6101,15 @@ async function bootstrap(){
         }
 
         const [list, rooms] = await Promise.all([listP, roomsP]);
+        // Whoever shared this link must be the person the customer reaches. The
+        // homepage share (/share?ref=<sales>) has no car detail to carry `agent`,
+        // so the public list and showrooms responses now both publish it. Seed the
+        // local roster BEFORE the ref attribution below (+ renderAttrBanner) runs —
+        // otherwise empOf(ref) is an empty stub and customerContact() falls back to
+        // the company contact (the owner's name/number), which is exactly the bug
+        // "别的人分享出去，别人打开还是显示我的联系方式".
+        const sharedAgent=(list && list.agent) || (rooms && rooms.agent) || null;
+        if(sharedAgent && ref){ upsertEmp(sharedAgent.id||ref, sharedAgent); saveEmps(); }
         if(list.companyInfo && list.companyInfo.name) sharedCompanyName=String(list.companyInfo.name);
         if(list.companyInfo && list.companyInfo.contact) companyContact=list.companyInfo.contact;
         const listCars=list.cars||[];
@@ -6173,6 +6213,9 @@ async function bootstrap(){
     // curSales held the right id. The card, the bar and the banner share one source of
     // truth; this is the only place that refreshes all three after attribution.
     try{ renderAttrBanner(); }catch(e){}
+    // Last line of defence: if this device skipped the public roster load, fetch
+    // the sharer's contact now and repaint as soon as it lands.
+    try{ ensureSharedAgent(shareRef); }catch(e){}
   } else {
     // own app: a signed-in user sees their REAL tier (boss / partner / manager / sales).
     // The owner's device-level "view as" choice is restored when present; otherwise we
